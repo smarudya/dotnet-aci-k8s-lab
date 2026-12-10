@@ -22,6 +22,7 @@ spec:
       labels:
         app.kubernetes.io/name: catalog-api
     spec:
+      automountServiceAccountToken: false   # the API never calls the Kubernetes API
       securityContext:
         runAsNonRoot: true
         runAsUser: 1654   # built-in "app" user in .NET 8 images

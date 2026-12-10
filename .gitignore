@@ -24,3 +24,14 @@ Thumbs.db
 secrets.local.yaml
 *.local.yaml
 kubeconfig*
+
+## Secrets / local state (never commit)
+secrets.json
+appsettings.*.local.json
+*.tfstate
+*.tfstate.*
+*.db
+*.db-shm
+*.db-wal
+[Bb]in/
+[Oo]bj/
