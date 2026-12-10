@@ -7,6 +7,8 @@ ASP.NET Core 8 Catalog API packaged as a container and deployed to a local Kuber
 
 ## Architecture
 
+Full write-up (trust boundaries, network policy, lab vs production): [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+
 ```mermaid
 flowchart LR
     client([curl / browser]) -->|catalog.localtest.me:8081| ing[Ingress<br/>ingress-nginx]
@@ -40,8 +42,8 @@ tests/CatalogApi.Tests/    xUnit: CatalogService unit tests + endpoint smoke tes
 Dockerfile                 multi-stage: build -> (test) -> runtime (non-root)
 docker-compose.yml         API only
 docker-compose.redis.yml   override: adds Redis cache
-k8s/                       Namespace, ConfigMap, example Secret, Deployment, Service, HPA, Ingress, kustomization
-k8s/optional/redis.yaml    lab-only Redis
+k8s/                       Namespace, ConfigMap, example Secret, Deployment, Service, HPA, PDB, NetworkPolicy, Ingress, kustomization
+k8s/optional/              lab-only Redis + its NetworkPolicy
 scripts/                   kind-deploy.sh / kind-deploy.ps1 / kind-config.yaml / minikube-notes.md
 .github/workflows/ci.yml   tests, image build + container smoke test, kubeconform
 ```
@@ -90,14 +92,17 @@ kubectl -n catalog-lab port-forward svc/catalog-api 8080:80   # if not using ing
 
 Useful checks: `kubectl -n catalog-lab get deploy,pods,svc,hpa,ingress`, `kubectl -n catalog-lab describe hpa catalog-api`, repeat `curl .../api/info` to see requests spread across pods. Cleanup: `./scripts/kind-deploy.sh --delete` (or `-Delete`). minikube equivalent: [scripts/minikube-notes.md](scripts/minikube-notes.md).
 
-Optional Redis in-cluster: `kubectl apply -f k8s/optional/redis.yaml`, uncomment `ConnectionStrings__Redis` in `k8s/configmap.yaml`, re-apply, then `kubectl -n catalog-lab rollout restart deployment/catalog-api`.
+Optional Redis in-cluster: `kubectl apply -f k8s/optional/` (Redis + its NetworkPolicy), uncomment `ConnectionStrings__Redis` in `k8s/configmap.yaml`, re-apply, then `kubectl -n catalog-lab rollout restart deployment/catalog-api`.
 
 ## Design choices worth noting
 
 - **Image:** multi-stage; restore is a separate cached layer; runtime is `aspnet:8.0` running as the built-in non-root `app` user; `--target test` runs the unit tests in Docker.
 - **Pod hardening:** `runAsNonRoot`, `readOnlyRootFilesystem` (+ `emptyDir` `/tmp`), all capabilities dropped, `RuntimeDefault` seccomp, namespace labelled for Pod Security `restricted`.
 - **Probes:** startup + readiness (`/ready`) + liveness (`/health`); liveness deliberately has no dependency checks so a cache outage causes un-readiness, not restarts.
-- **Rollouts:** `maxUnavailable: 0` rolling update; resource requests/limits set (HPA utilisation is relative to the CPU request).
+- **Rollouts:** `maxUnavailable: 0` rolling update; resource requests/limits set (HPA utilisation is relative to the CPU request); `PodDisruptionBudget` keeps one replica during drains.
+- **Network policy:** namespace default-deny (ingress + egress), then allow-list: ingress-nginx → API :8080, API → CoreDNS :53, API → Redis :6379. kind's default CNI does not enforce policies — install Calico to see enforcement.
+- **Least privilege:** `automountServiceAccountToken: false` (the API never calls the Kubernetes API).
+- **Request tracing:** `X-Correlation-ID` propagated/generated and echoed; baseline security headers (`nosniff`, `DENY` framing, CSP).
 - **Secrets:** `k8s/secret.example.yaml` holds a dummy value only to show `envFrom` wiring; no real secrets exist in this repo.
 
 ## What was verified
@@ -107,16 +112,17 @@ Honest status — please read:
 | Item | Status |
 |---|---|
 | API, tests, Dockerfile, compose, K8s manifests, scripts, workflow written | Done |
-| Local `dotnet build/test`, `docker build`, `kind` deployment | **Not executed by the author of this PR** — the authoring machine had no .NET SDK, Docker or gh CLI installed |
+| Local `dotnet test` | Executed locally (21 tests passing) after fixing a missing `using Xunit` that had kept CI red on `main` |
+| Local `docker build`, `kind` deployment, NetworkPolicy enforcement under Calico | **Not executed locally** — run the Compose and kind steps on a machine with Docker |
 | Same checks in CI (`dotnet test`, image build + container smoke test on `/ready` `/health`, kubeconform on kustomize output) | Defined in `.github/workflows/ci.yml`; see the PR checks for results |
 
 Run the Compose and kind steps above on a machine with Docker to confirm end-to-end; fix anything CI or a local run surfaces before relying on this.
 
 ## Out of scope
 
-Production AKS/ACI provisioning (Terraform/Bicep), image registry push (ACR) and signing, image vulnerability scanning policy, network policies, TLS/cert-manager, Key Vault integration / workload identity, persistent state (the API has no database), observability stack, multi-environment overlays, GitOps.
+Production AKS/ACI provisioning (Terraform/Bicep), image registry push (ACR) and signing, image vulnerability scanning policy, CNI-level policy enforcement testing, TLS/cert-manager, Key Vault integration / workload identity, persistent state (the API has no database), observability stack, multi-environment overlays, GitOps.
 
-## Mapping to Deloitte Senior Cloud Software Engineer (Job 48802)
+## Skills evidence map (senior cloud software engineer roles)
 
 | JD theme | Where this repo shows it | Level of evidence |
 |---|---|---|
@@ -126,3 +132,25 @@ Production AKS/ACI provisioning (Terraform/Bicep), image registry push (ACR) and
 | CI/CD | GitHub Actions: tests, build-only image with smoke test, manifest validation (no secrets) | Practical |
 | Testing | xUnit service tests (filtering, paging, aggregation, cache-failure fallback) + endpoint tests | Practical |
 | Azure (ACI/AKS) | Image and manifests are portable to AKS/ACI, but no Azure deployment is included here | Conceptual only |
+
+## Portfolio map
+
+This repo is one of ten **portfolio labs for senior cloud / platform roles** (.NET 8, Azure, platform engineering).
+Each lab is deliberately scoped and lists its limits; none claims to be a production system.
+
+| Pack | Repo | Focus |
+|---|---|---|
+| Cloud engineering | [azure-orders-microservice](https://github.com/smarudya/azure-orders-microservice) | Orders API, transactional outbox, Service Bus, problem details |
+| Cloud engineering | [dotnet-aci-k8s-lab](https://github.com/smarudya/dotnet-aci-k8s-lab) | Hardened container, Kubernetes probes, HPA, PDB, network policy |
+| Cloud engineering | [iac-azure-bicep-terraform](https://github.com/smarudya/iac-azure-bicep-terraform) | Bicep + Terraform, naming and cost-tag conventions, mock-provider tests |
+| Cloud engineering | [cloud-observability-demo](https://github.com/smarudya/cloud-observability-demo) | OpenTelemetry, KQL, SLIs/SLOs, burn-rate alerts, incident runbook |
+| Cloud engineering | [ai-assist-api-azure](https://github.com/smarudya/ai-assist-api-azure) | Azure OpenAI assist API, per-client rate limits, request size limits |
+| Institutional | [entra-oidc-secure-api](https://github.com/smarudya/entra-oidc-secure-api) | Entra ID / OIDC resource server, exact-scope policies, JWKS |
+| Institutional | [multi-tenant-saas-dotnet](https://github.com/smarudya/multi-tenant-saas-dotnet) | Tenant isolation, per-tenant quotas and rate limits |
+| Institutional | [event-payments-saga](https://github.com/smarudya/event-payments-saga) | Idempotent payments, saga + compensation, outbox, audit |
+| Institutional | [gdpr-data-residency-lab](https://github.com/smarudya/gdpr-data-residency-lab) | Fail-closed data residency, PII log redaction |
+| Institutional | [platform-golden-path](https://github.com/smarudya/platform-golden-path) | Service template, shared HTTP baseline (ADR-0002), CODEOWNERS |
+
+Every ASP.NET Core API in the portfolio follows the same HTTP baseline: `X-Correlation-ID`, security headers,
+RFC 7807 problem details and `/health` + `/ready` probes
+([ADR-0002](https://github.com/smarudya/platform-golden-path/blob/main/docs/adr/0002-service-baseline.md)).

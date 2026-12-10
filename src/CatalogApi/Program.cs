@@ -1,4 +1,5 @@
 using CatalogApi.Health;
+using CatalogApi.Middleware;
 using CatalogApi.Services;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 
@@ -24,6 +25,9 @@ builder.Services.AddHealthChecks()
     .AddCheck<CacheHealthCheck>("cache", tags: new[] { "ready" });
 
 var app = builder.Build();
+
+app.UseMiddleware<CorrelationIdMiddleware>();
+app.UseApiSecurityHeaders();
 
 // Liveness: process is up (no dependency checks). Readiness: dependencies usable.
 app.MapHealthChecks("/health", new HealthCheckOptions { Predicate = _ => false });
